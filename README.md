@@ -124,6 +124,8 @@ Registered task IDs:
 
 - `Instinct-Locomotion-Flat-G1-v0`
 - `Instinct-Locomotion-Flat-G1-Play-v0`
+- `Instinct-Locomotion-Perceptive-G1-v0`
+- `Instinct-Locomotion-Perceptive-G1-Play-v0`
 - `Instinct-BeyondMimic-Plane-G1-v0`
 - `Instinct-BeyondMimic-Plane-G1-Play-v0`
 - `Instinct-Shadowing-WholeBody-Plane-G1-v0`
@@ -142,12 +144,92 @@ instinct-list-envs
 instinct-list-envs shadowing
 ```
 
+### Perceptive locomotion pretrain interface
+
+`Instinct-Locomotion-Perceptive-G1-v0` is the shared pretrain task for later
+parkour fine-tuning. Keep the actor interface unchanged when adding step-over,
+avoidance, duck-under, or side-pass tasks:
+
+- actor low-dimensional observation: 860
+- critic low-dimensional observation: 922
+- depth component: `depth_image`, shape `8 x 18 x 32`
+- action: G1 29-DoF joint position action
+- fixed future-task fields: `navigation_command` 16D, front/rear/side/overhead
+  clearance scans, 5D `task_id`, and critic-only 32D `task_privileged_state`
+
+Future tasks should change terrain/STL, rewards, reset, curriculum, command
+semantics, and `task_id`; they should not change actor observation keys/shapes.
+
+### Recommended training workflow for parkour skill development
+
+Use `Instinct-Locomotion-Perceptive-G1-v0` as the base policy for the four
+future parkour skills. The intended flow is:
+
+1. **Train unified perceptive locomotion**
+
+   ```bash
+   instinct-train Instinct-Locomotion-Perceptive-G1-v0 \
+     --agent.run_name loco_unified_v0
+   ```
+
+   Checkpoints are written under:
+
+   ```text
+   logs/instinct_rl/g1_locomotion_perceptive/<timestamp>_loco_unified_v0/
+   ```
+
+2. **Evaluate the locomotion checkpoint**
+
+   ```bash
+   instinct-play Instinct-Locomotion-Perceptive-G1-Play-v0 \
+     --load-run <timestamp>_loco_unified_v0
+   ```
+
+3. **Resume the locomotion checkpoint into a specialty task**
+
+   Use an absolute `--agent.load_run` path when fine-tuning into another
+   experiment folder.
+
+   ```bash
+   instinct-train <SPECIALTY_TASK_ID> \
+     --agent.resume true \
+     --agent.load_run /abs/path/to/InstinctMJ/logs/instinct_rl/g1_locomotion_perceptive/<loco_run_dir> \
+     --agent.load_checkpoint model_.*.pt \
+     --agent.run_name <specialty_name>_from_loco
+   ```
+
+4. **Continue skill accumulation sequentially if needed**
+
+   After one specialty task converges, resume its checkpoint into the next
+   specialty task:
+
+   ```bash
+   instinct-train <NEXT_SPECIALTY_TASK_ID> \
+     --agent.resume true \
+     --agent.load_run /abs/path/to/previous/specialty/run \
+     --agent.load_checkpoint model_.*.pt \
+     --agent.run_name <next_specialty_name>_from_previous
+   ```
+
+Planned `task_id` one-hot indices:
+
+- `0`: unified perceptive locomotion
+- `1`: step-over long ground obstacle
+- `2`: avoid high obstacle and return to the route
+- `3`: duck under overhead bar
+- `4`: side-pass through narrow gap
+
+For all specialty tasks, keep the same policy observation interface as the
+locomotion pretrain. Only change the STL/terrain, command semantics, rewards,
+reset logic, curriculum, and the `task_id` index.
+
 ## Quick Start
 
 Train:
 
 ```bash
 instinct-train Instinct-Locomotion-Flat-G1-v0
+instinct-train Instinct-Locomotion-Perceptive-G1-v0
 instinct-train Instinct-Perceptive-Shadowing-G1-v0
 ```
 
@@ -155,6 +237,7 @@ Play (`--load-run` is required):
 
 ```bash
 instinct-play Instinct-Locomotion-Flat-G1-Play-v0 --load-run <run_name>
+instinct-play Instinct-Locomotion-Perceptive-G1-Play-v0 --load-run <run_name>
 instinct-play Instinct-Perceptive-Shadowing-G1-Play-v0 --load-run <run_name>
 ```
 

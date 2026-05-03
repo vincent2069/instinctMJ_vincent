@@ -12,6 +12,11 @@ instinct_mj.egg-info/
 venv/
 .vscode/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.codex
+.agents/
+
 # Python cache files
 __pycache__/
 *.pyc
