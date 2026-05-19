@@ -144,7 +144,7 @@ def _scene_cfg(play: bool) -> SceneCfg:
     )
 
     return SceneCfg(
-        num_envs=64 if play else 2048,
+        num_envs=1 if play else 2048,
         env_spacing=4.0 if play else 2.5,
         terrain=terrain_cfg,
         entities={"robot": robot_cfg},

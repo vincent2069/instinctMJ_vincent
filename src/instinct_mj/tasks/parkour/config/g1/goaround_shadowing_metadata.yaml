@@ -1,0 +1,9 @@
+terrains:
+  - terrain_id: 0
+    terrain_file: /home/jzhan/zyw/InstinctMJ/data/table.stl
+    terrain_translation: [0.20, -0.0, 0.0]
+
+motion_files:
+  - terrain_id: 0
+    motion_file: /home/jzhan/zyw/motions/bikai-2.npz
+    weight: 1.0

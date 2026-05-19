@@ -576,6 +576,9 @@ class PerlinParapetTerrainCfg(HfTerrainBaseCfg, WallTerrainCfgMixin):
     parapet_height: tuple[float, float] | float = (0.1, 0.3)
     parapet_length: tuple[float, float] | float = (0.1, 0.3)
     parapet_width: float | None = None
+    parapet_axis: str = "y"
+    """Direction of the thin parapet thickness. ``"y"`` keeps the legacy layout; ``"x"`` creates a long
+    obstacle across the y direction for x-forward step-over tasks."""
     curved_top_rate: float | None = None
     """The rate to generate curved top. If None, the top will be flat."""
     perlin_cfg: PerlinPlaneTerrainCfg | None = None

@@ -136,6 +136,8 @@ Registered task IDs:
 - `Instinct-Perceptive-Vae-G1-Play-v0`
 - `Instinct-Parkour-Target-Amp-G1-v0`
 - `Instinct-Parkour-Target-Amp-G1-Play-v0`
+- `Instinct-Parkour-StepOver-G1-v0`
+- `Instinct-Parkour-StepOver-G1-Play-v0`
 
 Use the CLI to inspect the full list at any time:
 
@@ -144,51 +146,50 @@ instinct-list-envs
 instinct-list-envs shadowing
 ```
 
-### Perceptive locomotion pretrain interface
+### 感知 locomotion 预训练接口
 
-`Instinct-Locomotion-Perceptive-G1-v0` is the shared pretrain task for later
-parkour fine-tuning. Keep the actor interface unchanged when adding step-over,
-avoidance, duck-under, or side-pass tasks:
+`Instinct-Locomotion-Perceptive-G1-v0` 是后续 parkour 微调任务共享的
+基础预训练任务。添加跨步、避让、弯腰通过或侧身通过任务时，应保持 actor
+接口不变：
 
-- actor low-dimensional observation: 860
-- critic low-dimensional observation: 922
-- depth component: `depth_image`, shape `8 x 18 x 32`
-- action: G1 29-DoF joint position action
-- fixed future-task fields: `navigation_command` 16D, front/rear/side/overhead
-  clearance scans, 5D `task_id`, and critic-only 32D `task_privileged_state`
+- actor 低维观测：860
+- critic 低维观测：922
+- 深度图组件：`depth_image`，形状为 `8 x 18 x 32`
+- 动作：G1 29-DoF 关节位置动作
+- 为后续任务预留的固定字段：16D `navigation_command`、前/后/侧/上方
+  clearance scan、5D `task_id`，以及仅 critic 使用的 32D `task_privileged_state`
 
-Future tasks should change terrain/STL, rewards, reset, curriculum, command
-semantics, and `task_id`; they should not change actor observation keys/shapes.
+后续任务应只修改地形/STL、奖励、reset、课程学习、command 语义和 `task_id`；
+不应修改 actor 观测的 key 或 shape。
 
-### Recommended training workflow for parkour skill development
+### Parkour 技能开发推荐训练流程
 
-Use `Instinct-Locomotion-Perceptive-G1-v0` as the base policy for the four
-future parkour skills. The intended flow is:
+使用 `Instinct-Locomotion-Perceptive-G1-v0` 作为四类后续 parkour 技能的
+基础策略。推荐流程如下：
 
-1. **Train unified perceptive locomotion**
+1. **训练统一感知 locomotion**
 
    ```bash
    instinct-train Instinct-Locomotion-Perceptive-G1-v0 \
      --agent.run_name loco_unified_v0
    ```
 
-   Checkpoints are written under:
+   checkpoint 会写入：
 
    ```text
    logs/instinct_rl/g1_locomotion_perceptive/<timestamp>_loco_unified_v0/
    ```
 
-2. **Evaluate the locomotion checkpoint**
+2. **评估 locomotion checkpoint**
 
    ```bash
    instinct-play Instinct-Locomotion-Perceptive-G1-Play-v0 \
      --load-run <timestamp>_loco_unified_v0
    ```
 
-3. **Resume the locomotion checkpoint into a specialty task**
+3. **将 locomotion checkpoint 接续训练到专项任务**
 
-   Use an absolute `--agent.load_run` path when fine-tuning into another
-   experiment folder.
+   当微调到另一个实验目录时，建议 `--agent.load_run` 使用绝对路径。
 
    ```bash
    instinct-train <SPECIALTY_TASK_ID> \
@@ -198,10 +199,9 @@ future parkour skills. The intended flow is:
      --agent.run_name <specialty_name>_from_loco
    ```
 
-4. **Continue skill accumulation sequentially if needed**
+4. **如有需要，按顺序继续积累专项技能**
 
-   After one specialty task converges, resume its checkpoint into the next
-   specialty task:
+   一个专项任务收敛后，可以将它的 checkpoint 继续 resume 到下一个专项任务：
 
    ```bash
    instinct-train <NEXT_SPECIALTY_TASK_ID> \
@@ -211,17 +211,16 @@ future parkour skills. The intended flow is:
      --agent.run_name <next_specialty_name>_from_previous
    ```
 
-Planned `task_id` one-hot indices:
+规划中的 `task_id` one-hot 索引：
 
-- `0`: unified perceptive locomotion
-- `1`: step-over long ground obstacle
-- `2`: avoid high obstacle and return to the route
-- `3`: duck under overhead bar
-- `4`: side-pass through narrow gap
+- `0`：统一感知 locomotion
+- `1`：跨越地面长障碍物
+- `2`：避让高障碍物并回到原路线
+- `3`：弯腰通过上方横杆
+- `4`：侧身通过窄缝
 
-For all specialty tasks, keep the same policy observation interface as the
-locomotion pretrain. Only change the STL/terrain, command semantics, rewards,
-reset logic, curriculum, and the `task_id` index.
+所有专项任务都应保持与 locomotion 预训练相同的 policy 观测接口。只修改
+STL/地形、command 语义、奖励、reset 逻辑、课程学习和 `task_id` 索引。
 
 ## Quick Start
 

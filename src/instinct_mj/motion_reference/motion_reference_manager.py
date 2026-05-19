@@ -1078,9 +1078,10 @@ class MotionReferenceManager(Sensor):
             robot_quat_w = self.data.base_quat_w[self.ALL_INDICES, aiming_frame_idx]
             robot_joint_pos = self.data.joint_pos[self.ALL_INDICES, aiming_frame_idx]
         elif self.cfg.visualizing_robot_from == "reference_frame":
-            robot_pos_w = self.reference_frame.base_pos_w[self.ALL_INDICES, 0].clone()
-            robot_quat_w = self.reference_frame.base_quat_w[self.ALL_INDICES, 0]
-            robot_joint_pos = self.data.joint_pos[self.ALL_INDICES, 0]
+            reference_frame = self.reference_frame
+            robot_pos_w = reference_frame.base_pos_w[self.ALL_INDICES, 0].clone()
+            robot_quat_w = reference_frame.base_quat_w[self.ALL_INDICES, 0]
+            robot_joint_pos = reference_frame.joint_pos[self.ALL_INDICES, 0]
         else:
             raise ValueError(f"Unsupported cfg.visualizing_robot_from: {self.cfg.visualizing_robot_from}")
 

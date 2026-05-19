@@ -107,6 +107,7 @@ def _coacd_run_kwargs(cfg: mesh_terrains_cfg.MotionMatchedTerrainCfg) -> dict:
 def _coacd_cache_key(
     cfg: mesh_terrains_cfg.MotionMatchedTerrainCfg,
     terrain_abspath: str,
+    terrain_translation: tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> tuple:
     """Build a stable cache key for CoACD decomposition."""
     terrain_abspath = os.path.abspath(terrain_abspath)
@@ -134,7 +135,23 @@ def _coacd_cache_key(
         float(cfg.collision_coacd_extrude_margin),
         str(cfg.collision_coacd_apx_mode),
         int(cfg.collision_coacd_seed),
+        float(terrain_translation[0]),
+        float(terrain_translation[1]),
+        float(terrain_translation[2]),
     )
+
+
+def _terrain_translation_from_entry(terrain_entry: dict) -> tuple[float, float, float]:
+    """Optional per-STL translation in metadata, applied after terrain centering."""
+    value = (
+        terrain_entry.get("terrain_translation")
+        or terrain_entry.get("translation")
+        or terrain_entry.get("terrain_offset")
+        or (0.0, 0.0, 0.0)
+    )
+    if len(value) != 3:
+        raise ValueError(f"Terrain translation must have 3 values. Got: {value}")
+    return (float(value[0]), float(value[1]), float(value[2]))
 
 
 def _coacd_cache_path(
@@ -228,6 +245,7 @@ def _load_motion_matched_terrain_mesh(
     terrain_abspath: str,
     terrain_file: str,
     size: tuple[float, float],
+    terrain_translation: tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> tuple[trimesh.Trimesh, float]:
     """Load, crop, and align one terrain mesh to generator convention."""
     terrain_mesh = trimesh.load(terrain_abspath, force="mesh")
@@ -257,6 +275,8 @@ def _load_motion_matched_terrain_mesh(
     move_terrain_transform[:2, 3] = np.asarray(size, dtype=np.float64) / 2.0
     move_terrain_transform[2, 3] = -border_height
     terrain_mesh.apply_transform(move_terrain_transform)
+    if terrain_translation != (0.0, 0.0, 0.0):
+        terrain_mesh.apply_translation(np.asarray(terrain_translation, dtype=np.float64))
     return terrain_mesh, border_height
 
 
@@ -414,14 +434,15 @@ def _run_coacd_decomposition(
 
 
 def _coacd_prewarm_worker(
-    job: tuple[str, str, tuple[float, float], dict, tuple, str, str],
+    job: tuple[str, str, tuple[float, float], tuple[float, float, float], dict, tuple, str, str],
 ) -> tuple[str, str, int]:
     """Worker job for CoACD cache prewarm."""
-    terrain_file, terrain_abspath, size, coacd_kwargs, cache_key, coacd_log_level, cache_path = job
+    terrain_file, terrain_abspath, size, terrain_translation, coacd_kwargs, cache_key, coacd_log_level, cache_path = job
     terrain_mesh, _ = _load_motion_matched_terrain_mesh(
         terrain_abspath=terrain_abspath,
         terrain_file=terrain_file,
         size=size,
+        terrain_translation=terrain_translation,
     )
     parts_arrays = _run_coacd_decomposition(
         terrain_mesh=terrain_mesh,
@@ -493,20 +514,22 @@ def _prewarm_coacd_disk_cache(
     coacd_kwargs = _coacd_run_kwargs(cfg)
     coacd_log_level = str(cfg.collision_coacd_log_level)
 
-    jobs_by_path: dict[str, tuple[str, str, tuple, str]] = {}
+    jobs_by_path: dict[str, tuple[str, str, tuple[float, float, float], tuple, str]] = {}
     for terrain_entry in terrains:
         terrain_file = terrain_entry["terrain_file"]
         terrain_abspath = os.path.join(cfg.path, terrain_file)
-        cache_key = _coacd_cache_key(cfg, terrain_abspath)
+        terrain_translation = _terrain_translation_from_entry(terrain_entry)
+        cache_key = _coacd_cache_key(cfg, terrain_abspath, terrain_translation)
         if _COACD_PARTS_CACHE.get(cache_key) is not None:
             continue
         cache_path = _coacd_cache_path(cfg, terrain_abspath, cache_key)
         if cfg.collision_coacd_use_disk_cache and os.path.exists(cache_path):
             continue
         # Deduplicate repeated terrain files in metadata.
-        jobs_by_path[terrain_abspath] = (
+        jobs_by_path[f"{terrain_abspath}:{terrain_translation!r}"] = (
             terrain_file,
             terrain_abspath,
+            terrain_translation,
             cache_key,
             cache_path,
         )
@@ -525,11 +548,15 @@ def _prewarm_coacd_disk_cache(
     _print_prewarm_progress(0, total_jobs)
 
     if worker_count == 1:
-        for done_count, (terrain_file, terrain_abspath, cache_key, cache_path) in enumerate(jobs, start=1):
+        for done_count, (terrain_file, terrain_abspath, terrain_translation, cache_key, cache_path) in enumerate(
+            jobs,
+            start=1,
+        ):
             terrain_mesh, _ = _load_motion_matched_terrain_mesh(
                 terrain_abspath=terrain_abspath,
                 terrain_file=terrain_file,
                 size=size,
+                terrain_translation=terrain_translation,
             )
             parts_arrays = _run_coacd_decomposition(
                 terrain_mesh=terrain_mesh,
@@ -548,12 +575,13 @@ def _prewarm_coacd_disk_cache(
                 terrain_file,
                 terrain_abspath,
                 size,
+                terrain_translation,
                 coacd_kwargs,
                 cache_key,
                 coacd_log_level,
                 cache_path,
             )
-            for terrain_file, terrain_abspath, cache_key, cache_path in jobs
+            for terrain_file, terrain_abspath, terrain_translation, cache_key, cache_path in jobs
         ]
         with ProcessPoolExecutor(max_workers=worker_count) as executor:
             futures = [executor.submit(_coacd_prewarm_worker, worker_job) for worker_job in worker_jobs]
@@ -716,6 +744,7 @@ def _add_collision_coacd(
     terrain_mesh: trimesh.Trimesh,
     terrain_idx: int,
     terrain_abspath: str,
+    terrain_translation: tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> list[TerrainGeometry]:
     """Build collision geometry for a concave mesh using CoACD approximate convex decomposition.
 
@@ -731,7 +760,7 @@ def _add_collision_coacd(
     Results are cached in memory and on disk so the same STL is only decomposed
     once across terrain tiles and across process restarts.
     """
-    cache_key = _coacd_cache_key(cfg, terrain_abspath)
+    cache_key = _coacd_cache_key(cfg, terrain_abspath, terrain_translation)
     cache_path = _coacd_cache_path(cfg, terrain_abspath, cache_key)
     coacd_kwargs = _coacd_run_kwargs(cfg)
     loaded_from_disk_cache = False
@@ -1536,11 +1565,13 @@ def motion_matched_terrain(
 
     terrain_file = selected_terrain["terrain_file"]
     terrain_abspath = os.path.join(cfg.path, terrain_file)
+    terrain_translation = _terrain_translation_from_entry(selected_terrain)
     terrain_size = (float(cfg.size[0]), float(cfg.size[1]))
     terrain_mesh, border_height = _load_motion_matched_terrain_mesh(
         terrain_abspath=terrain_abspath,
         terrain_file=terrain_file,
         size=terrain_size,
+        terrain_translation=terrain_translation,
     )
     origin = np.array([cfg.size[0] / 2, cfg.size[1] / 2, -border_height])
 
@@ -1596,7 +1627,16 @@ def motion_matched_terrain(
                 geom.group = source_geom_group
                 if bool(cfg.collision_coacd_hide_source_visual_mesh):
                     geom.rgba[:] = (0.0, 0.0, 0.0, 0.0)
-        geometries.extend(_add_collision_coacd(cfg, spec, terrain_mesh, terrain_idx, terrain_abspath))
+        geometries.extend(
+            _add_collision_coacd(
+                cfg,
+                spec,
+                terrain_mesh,
+                terrain_idx,
+                terrain_abspath,
+                terrain_translation=terrain_translation,
+            )
+        )
     elif cfg.face_box_collision:
         # Keep mesh for rendering/depth sensing but route physics contacts to per-face boxes.
         # Root cause: MuJoCo's polyhedral mesh collision treats the interior of any closed

@@ -511,7 +511,7 @@ def perlin_parapet_terrain(difficulty: float, cfg: hf_terrains_cfg.PerlinParapet
         parapet_length = cfg.parapet_length
 
     if cfg.parapet_width is None:
-        parapet_width = cfg.size[0]
+        parapet_width = cfg.size[0] if cfg.parapet_axis == "y" else cfg.size[1]
     else:
         parapet_width = cfg.parapet_width
 
@@ -526,11 +526,18 @@ def perlin_parapet_terrain(difficulty: float, cfg: hf_terrains_cfg.PerlinParapet
 
     # create a terrain with a flat platform at the center
     hf_raw = np.zeros((width_pixels, length_pixels))
-    start_x = width_pixels // 2 - parapet_width // 2
-    start_y = length_pixels // 2 - parapet_length // 2
-
-    end_x = start_x + parapet_width
-    end_y = start_y + parapet_length
+    if cfg.parapet_axis == "y":
+        start_x = width_pixels // 2 - parapet_width // 2
+        start_y = length_pixels // 2 - parapet_length // 2
+        end_x = start_x + parapet_width
+        end_y = start_y + parapet_length
+    elif cfg.parapet_axis == "x":
+        start_x = width_pixels // 2 - parapet_length // 2
+        start_y = length_pixels // 2 - parapet_width // 2
+        end_x = start_x + parapet_length
+        end_y = start_y + parapet_width
+    else:
+        raise ValueError(f"Unknown parapet_axis '{cfg.parapet_axis}'. Must be 'x' or 'y'.")
 
     hf_raw[start_x:end_x, start_y:end_y] = parapet_height
 

@@ -6,18 +6,22 @@ import json
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import mjlab
+import numpy as np
 import torch
 import tyro
+import viser
 from instinct_rl.runners import OnPolicyRunner
 from mjlab.tasks.tracking.mdp import MotionCommandCfg
 from mjlab.utils.torch import configure_torch_backends
 from mjlab.utils.wrappers import VideoRecorder
 from mjlab.viewer import NativeMujocoViewer, ViserPlayViewer
+from mjlab.viewer.base import VerbosityLevel
 
 import instinct_mj.tasks  # noqa: F401
 from instinct_mj.envs import InstinctRlEnv
@@ -37,6 +41,7 @@ class PlayConfig:
     num_envs: int | None = None
     device: str | None = None
     viewer: Literal["auto", "native", "viser", "none"] = "auto"
+    viser_port: int = 8080
     max_steps: int | None = None
     video: bool = False
     video_length: int = 400
@@ -82,6 +87,214 @@ class _ViewerEnvAdapter:
 
     def close(self):
         return self._vec_env.close()
+
+
+class _InstinctViserPlayViewer(ViserPlayViewer):
+    """Viser viewer with an eager first scene push for InstinctMJ play.
+
+    mjlab's generic Viser viewer relies on the render loop to submit the first
+    scene update.  For reference-only debugging this can leave the browser
+    connected but visually empty until a later update request.  Push one reset
+    frame immediately after setup so the page always receives the MuJoCo scene.
+    """
+
+    def __init__(self, *args, reference_only: bool = False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._reference_only = reference_only
+        self._depth_obs_slice: slice | None = None
+        self._depth_obs_shape: tuple[int, ...] | None = None
+        self._depth_obs_image = None
+        self._depth_obs_scale_slider = None
+        self._depth_obs_channel_slider = None
+        self._depth_obs_display_shape: tuple[int, int] | None = None
+
+    def setup(self) -> None:
+        print("[INFO] Setting up Viser scene...")
+        if self._reference_only:
+            print("[INFO] Viser reference-only playback enabled: physics env.step is disabled.")
+        super().setup()
+        mesh_groups = len(getattr(self._scene, "_mesh_groups", ()))
+        fixed_geoms = len(getattr(self._scene, "_fixed_geom_handles", ()))
+        print(f"[INFO] Viser mesh handles: dynamic={mesh_groups}, fixed={fixed_geoms}")
+        self._setup_depth_observation_gui()
+
+        @self._server.on_client_connect
+        def _(_) -> None:
+            print("[INFO] Viser client connected. Re-pushing scene frame...")
+            sim = self.env.unwrapped.sim
+            with self._sim_lock:
+                self._scene.update(sim.data)
+                self._server.flush()
+
+        print("[INFO] Viser scene setup complete. Pushing initial frame...")
+        self.reset_environment()
+        sim = self.env.unwrapped.sim
+        self._scene.update(sim.data)
+        self._server.flush()
+        self._scene.needs_update = True
+        print("[INFO] Initial Viser frame pushed.")
+
+    def _setup_depth_observation_gui(self) -> None:
+        vec_env = getattr(self.env, "_vec_env", None)
+        if vec_env is None or not hasattr(vec_env, "get_obs_segments"):
+            return
+        obs_segments = vec_env.get_obs_segments("policy")
+        if "depth_image" not in obs_segments:
+            return
+
+        offset = 0
+        for term_name, term_shape in obs_segments.items():
+            term_size = int(np.prod(term_shape))
+            if term_name == "depth_image":
+                self._depth_obs_slice = slice(offset, offset + term_size)
+                self._depth_obs_shape = tuple(int(dim) for dim in term_shape)
+                break
+            offset += term_size
+
+        if self._depth_obs_shape is None:
+            return
+
+        channels = int(self._depth_obs_shape[0]) if len(self._depth_obs_shape) == 3 else 1
+        height = int(self._depth_obs_shape[-2])
+        width = int(self._depth_obs_shape[-1])
+        scale = max(1, min(12, 256 // max(height, width)))
+        display_height = height * scale
+        display_width = width * scale
+        self._depth_obs_display_shape = (display_height, display_width)
+
+        with self._server.gui.add_folder("Depth Observation"):
+            self._depth_obs_scale_slider = self._server.gui.add_slider(
+                label="Depth Scale",
+                min=0.1,
+                max=10.0,
+                step=0.1,
+                initial_value=2.0,
+            )
+            if channels > 1:
+                self._depth_obs_channel_slider = self._server.gui.add_slider(
+                    label="Channel",
+                    min=0,
+                    max=channels - 1,
+                    step=1,
+                    initial_value=channels - 1,
+                )
+            self._depth_obs_image = self._server.gui.add_image(
+                image=np.zeros((display_height, display_width, 3), dtype=np.uint8),
+                label="policy_depth_image",
+                format="jpeg",
+            )
+        print(f"[INFO] Viser depth observation GUI enabled: shape={self._depth_obs_shape}")
+
+    def _update_depth_observation_gui(self) -> None:
+        if self._depth_obs_image is None or self._depth_obs_slice is None or self._depth_obs_shape is None:
+            return
+
+        try:
+            env = self.env.unwrapped
+            # Reference-only playback updates the sim without calling env.step(),
+            # so invalidate the cached observation buffer before recomputing.
+            if self._reference_only and hasattr(env.observation_manager, "_obs_buffer"):
+                env.observation_manager._obs_buffer = None
+            obs = self.env.get_observations()
+            depth = obs[self._scene.env_idx, self._depth_obs_slice].reshape(self._depth_obs_shape)
+            depth_np = depth.detach().float().cpu().numpy()
+            if depth_np.ndim == 3:
+                channel = (
+                    int(self._depth_obs_channel_slider.value)
+                    if self._depth_obs_channel_slider is not None
+                    else depth_np.shape[0] - 1
+                )
+                depth_np = depth_np[channel]
+            depth_scale = float(self._depth_obs_scale_slider.value) if self._depth_obs_scale_slider is not None else 2.0
+            depth_uint8 = (np.clip(depth_np / max(depth_scale, 1.0e-6), 0.0, 1.0) * 255).astype(np.uint8)
+            image = np.repeat(depth_uint8[:, :, np.newaxis], 3, axis=-1)
+            target_height, target_width = self._depth_obs_display_shape or image.shape[:2]
+            scale_y = max(target_height // max(image.shape[0], 1), 1)
+            scale_x = max(target_width // max(image.shape[1], 1), 1)
+            self._depth_obs_image.image = np.repeat(np.repeat(image, scale_y, axis=0), scale_x, axis=1)
+        except Exception as exc:
+            print(f"[WARN] Failed to update Viser depth observation GUI: {exc}")
+            self._depth_obs_image = None
+
+    def _sync_reference_only_state(self) -> None:
+        env = self.env.unwrapped
+        motion_reference = env.scene["motion_reference"]
+        reference_frame = motion_reference.reference_frame
+        env_ids = motion_reference.ALL_INDICES
+
+        robot_pos_w = reference_frame.base_pos_w[env_ids, 0].clone()
+        robot_quat_w = reference_frame.base_quat_w[env_ids, 0]
+        robot_joint_pos = reference_frame.joint_pos[env_ids, 0]
+        root_pose_w = torch.cat([robot_pos_w, robot_quat_w], dim=-1)
+
+        # Keep the hidden controlled robot at the reference pose as well.  This
+        # prevents the zero-action robot from falling/resetting and keeps any
+        # sensors attached to "robot" aligned with the visible reference.
+        robot = env.scene["robot"]
+        robot.write_root_link_pose_to_sim(root_pose_w, env_ids=env_ids)
+        robot.write_root_link_velocity_to_sim(torch.zeros_like(root_pose_w[..., :6]), env_ids=env_ids)
+        robot.write_joint_position_to_sim(robot_joint_pos, env_ids=env_ids)
+        robot.write_joint_velocity_to_sim(torch.zeros_like(robot_joint_pos), env_ids=env_ids)
+
+        if getattr(motion_reference, "_reference_entity", None) is None:
+            motion_reference._find_reference_view()
+        motion_reference._set_reference_view_state()
+        env.sim.forward()
+        env.sim.sense()
+
+    def reset_environment(self) -> None:
+        if not self._reference_only:
+            super().reset_environment()
+            return
+
+        print("[INFO] Reference-only reset: rewind motion timestamp without env.reset/resampling.")
+        with self._sim_lock:
+            env = self.env.unwrapped
+            motion_reference = env.scene["motion_reference"]
+            motion_reference._timestamp[:] = 0.0
+            motion_reference._timestamp_last_update[:] = 0.0
+            motion_reference._data_timestamp_last_update[:] = 0.0
+            motion_reference._reference_frame_timestamp[:] = 0.0
+            motion_reference._is_outdated[:] = True
+            self._sync_reference_only_state()
+
+        reset_fn = getattr(self.policy, "reset", None)
+        if reset_fn is not None:
+            reset_fn()
+        self._step_count = 0
+        self._sim_budget = 0.0
+        self._last_error = None
+        self._last_tick_time = time.perf_counter()
+        self._scene.needs_update = True
+
+    def _execute_step(self) -> bool:
+        if not self._reference_only:
+            return super()._execute_step()
+
+        try:
+            env = self.env.unwrapped
+            motion_reference = env.scene["motion_reference"]
+            with self._sim_lock:
+                motion_reference.update(env.step_dt)
+                self._sync_reference_only_state()
+            self._scene.needs_update = True
+            self._step_count += 1
+            self._stats_steps += 1
+            return True
+        except Exception:
+            import traceback
+
+            self._last_error = traceback.format_exc()
+            self.log(
+                f"[ERROR] Exception during reference-only step:\n{self._last_error}",
+                VerbosityLevel.SILENT,
+            )
+            self.pause()
+            return False
+
+    def sync_env_to_viewer(self) -> None:
+        super().sync_env_to_viewer()
+        self._update_depth_observation_gui()
 
 
 def _resolve_device(device: str | None) -> str:
@@ -442,6 +655,13 @@ def run_play(task_id: str, cfg: PlayConfig) -> None:
     if cfg.no_terminations:
         env_cfg.terminations = {}
         print("[INFO] All terminations are disabled for play.")
+    elif cfg.agent == "zero" and "Shadowing" in task_id:
+        # Reference-only playback uses a hidden, uncontrolled robot.  If its
+        # contacts or dataset exhaustion trigger resets, the visible reference
+        # robot jumps to a freshly reset pose.  Keep the timeline continuous for
+        # motion inspection; users can still reset manually from the viewer.
+        env_cfg.terminations = {}
+        print("[INFO] Terminations are disabled for zero-agent shadowing play.")
 
     _resolve_tracking_motion(task_id, cfg, env_cfg)
     if cfg.use_onnx and "Parkour" not in task_id:
@@ -554,7 +774,13 @@ def run_play(task_id: str, cfg: PlayConfig) -> None:
         _force_viewer_realtime_1x(viewer)
         viewer.run(num_steps=rollout_steps)
     elif viewer_backend == "viser":
-        viewer = ViserPlayViewer(viewer_env, policy)
+        viser_server = viser.ViserServer(port=cfg.viser_port, label="mjlab")
+        viewer = _InstinctViserPlayViewer(
+            viewer_env,
+            policy,
+            viser_server=viser_server,
+            reference_only=cfg.agent == "zero" and "Shadowing" in task_id,
+        )
         _force_viewer_realtime_1x(viewer)
         viewer.run(num_steps=rollout_steps)
     elif viewer_backend == "none":

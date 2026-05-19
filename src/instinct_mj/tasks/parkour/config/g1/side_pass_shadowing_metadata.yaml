@@ -1,0 +1,9 @@
+terrains:
+  - terrain_id: 0
+    terrain_file: /home/jzhan/zyw/InstinctMJ/data/doutable.stl
+    terrain_translation: [0.05, 0.05, 0.0]
+
+motion_files:
+  - terrain_id: 0
+    motion_file: /home/jzhan/zyw/motions/ceshenzou-1.npz
+    weight: 1.0
